@@ -41,6 +41,11 @@ class Project extends Model
         return $this->hasMany(Timestamp::class)->latest('started_at');
     }
 
+    public function tasks(): HasMany
+    {
+        return $this->hasMany(Task::class);
+    }
+
     protected function getWorkTimeAttribute(): float
     {
         $timestamps = $this->timestampItems()->get();

@@ -37,6 +37,8 @@ class Timestamp extends Model
         'created_at',
         'updated_at',
         'project_id',
+        'task_id',
+        'run_id',
         'paid',
         'billable',
     ];
@@ -133,5 +135,10 @@ class Timestamp extends Model
     public function project(): BelongsTo
     {
         return $this->belongsTo(Project::class)->withTrashed();
+    }
+
+    public function task(): BelongsTo
+    {
+        return $this->belongsTo(Task::class)->withTrashed();
     }
 }
