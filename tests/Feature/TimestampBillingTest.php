@@ -194,8 +194,8 @@ it('preserves the billing exclusion when continuing a timer after midnight', fun
 
     TimestampService::ping();
 
-    $this->assertDatabaseHas('timestamps', ['id' => $timestamp->id, 'billable' => false, 'ended_at' => '2026-03-01 23:59:59']);
-    $this->assertDatabaseHas('timestamps', ['started_at' => '2026-03-02 00:00:00', 'ended_at' => null, 'billable' => false]);
+    $this->assertDatabaseHas('timestamps', ['id' => $timestamp->id, 'billable' => false, 'ended_at' => '2026-03-02 00:00:00']);
+    $this->assertDatabaseHas('timestamps', ['started_at' => '2026-03-02 00:00:00', 'ended_at' => null, 'billable' => false, 'project_id' => $project->id]);
     Queue::assertPushed(CalculateWeekBalance::class);
 });
 

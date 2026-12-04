@@ -28,7 +28,8 @@ const parseTimestamps = () => {
     props.timestamps.forEach((timestamp) => {
         const start = Math.floor(parseInt(timestamp.started_at.formatted) / 10) * 10
         const ended_at = timestamp.ended_at ?? timestamp.last_ping_at
-        let end = Math.floor(parseInt(ended_at?.formatted ?? '') / 10) * 10
+        const endsAfterDay = ended_at && ended_at.date.slice(0, 10) > timestamp.started_at.date.slice(0, 10)
+        let end = endsAfterDay ? 2350 : Math.floor(parseInt(ended_at?.formatted ?? '') / 10) * 10
         if (end.toString().endsWith('60')) {
             end = end - 60 + 100
         }
@@ -37,7 +38,7 @@ const parseTimestamps = () => {
         }
 
         for (let j = start; j <= end; j += 10) {
-            if (j === end && ended_at && ended_at.date.endsWith(':00')) {
+            if (j === end && ended_at && !endsAfterDay && ended_at.date.endsWith(':00')) {
                 continue
             }
             timeline.value[j.toString()] = { ...timestamp }

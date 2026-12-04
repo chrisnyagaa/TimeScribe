@@ -4,8 +4,10 @@ declare(strict_types=1);
 
 namespace App\Jobs;
 
+use App\Enums\TimerDisplayMode;
 use App\Enums\TimestampTypeEnum;
 use App\Services\LocaleService;
+use App\Services\TimerDisplayService;
 use App\Services\TimestampService;
 use App\Services\TrayIconService;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -23,15 +25,10 @@ class MenubarRefresh implements ShouldQueue
     {
         try {
             new LocaleService;
-            $currentType = TimestampService::getCurrentType();
+            $display = resolve(TimerDisplayService::class);
+            $currentType = $display->active?->type;
 
-            if ($currentType === TimestampTypeEnum::WORK) {
-                $time = TimestampService::getWorkTime();
-                MenuBar::icon(TrayIconService::getIcon('work'));
-            } elseif ($currentType === TimestampTypeEnum::BREAK) {
-                $time = TimestampService::getBreakTime();
-                MenuBar::icon(TrayIconService::getIcon('break'));
-            } else {
+            if (! in_array($currentType, [TimestampTypeEnum::WORK, TimestampTypeEnum::BREAK], true)) {
                 MenuBar::tooltip('');
                 MenuBar::label('');
                 MenuBar::icon(TrayIconService::getIcon());
@@ -39,8 +36,17 @@ class MenubarRefresh implements ShouldQueue
                 return;
             }
 
-            MenuBar::tooltip(gmdate('G:i', (int) $time));
-            MenuBar::label(gmdate('G:i', (int) $time));
+            MenuBar::icon(TrayIconService::getIcon($currentType->value));
+            $time = $display->mode === TimerDisplayMode::DAILY && $currentType === TimestampTypeEnum::BREAK
+                ? (int) TimestampService::getBreakTime()
+                : $display->reading()['seconds'];
+            $label = $time === null ? '—' : sprintf('%d:%02d', intdiv($time, 3600), intdiv($time % 3600, 60));
+            if ($time !== null && $display->mode !== TimerDisplayMode::DAILY) {
+                $label .= sprintf(':%02d', $time % 60);
+            }
+
+            MenuBar::tooltip($label);
+            MenuBar::label($label);
         } catch (\Throwable) {
             return;
         }

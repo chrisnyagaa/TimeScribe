@@ -14,6 +14,7 @@ import { computed } from 'vue'
 const props = defineProps<{
     min_time: string
     max_time?: string
+    end_time?: string
     submit_route: string
     timestamp: Timestamp
     projects: Project[]
@@ -21,9 +22,7 @@ const props = defineProps<{
 
 const form = useForm({
     started_at: formatMachineDate(moment(props.timestamp.started_at.date, 'YYYY-MM-DD HH:mm:ss'), 'HH:mm'),
-    ended_at: props.timestamp.ended_at
-        ? formatMachineDate(moment(props.timestamp.ended_at.date, 'YYYY-MM-DD HH:mm:ss'), 'HH:mm')
-        : undefined,
+    ended_at: props.end_time ?? undefined,
     type: props.timestamp.type,
     description: props.timestamp.description,
     project_id: (props.timestamp.project?.id ?? '0') as string | number | undefined,

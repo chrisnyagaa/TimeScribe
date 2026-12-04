@@ -5,62 +5,49 @@ declare(strict_types=1);
 namespace App\Http\Controllers;
 
 use App\Enums\TimestampTypeEnum;
-use App\Events\ProjectChanged;
 use App\Http\Resources\ActivityHistoryResource;
 use App\Http\Resources\ProjectResource;
 use App\Jobs\MenubarRefresh;
 use App\Models\ActivityHistory;
 use App\Models\Project;
+use App\Services\TimerDisplayService;
 use App\Services\TimestampService;
-use App\Services\TrayIconService;
 use App\Settings\AutoUpdaterSettings;
 use App\Settings\GeneralSettings;
-use App\Settings\ProjectSettings;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
-use Illuminate\Routing\Redirector;
 use Illuminate\Support\Facades\Artisan;
 use Inertia\Inertia;
 use Inertia\Response;
-use Native\Desktop\Facades\MenuBar;
 
 class MenubarController extends Controller
 {
-    public function index(Request $request, GeneralSettings $settings, AutoUpdaterSettings $autoUpdaterSettings, ProjectSettings $projectSettings): Response
+    public function index(Request $request, GeneralSettings $settings, AutoUpdaterSettings $autoUpdaterSettings): Response
     {
         $currentAppActivity = null;
-        $currentType = TimestampService::getCurrentType();
-        $currentProject = $projectSettings->currentProject;
-
-        if ($currentProject) {
-            $currentProject = Project::find($currentProject);
-            if (! $currentProject) {
-                $projectSettings->currentProject = null;
-                $projectSettings->save();
-            }
-        }
-        if (! $request->header('x-inertia-partial-data')) {
+        $fullVisit = ! $request->header('x-inertia-partial-data');
+        if ($fullVisit) {
             TimestampService::ping();
             dispatch_sync(new MenubarRefresh);
-            if ($settings->appActivityTracking && $currentType === TimestampTypeEnum::WORK) {
-                Artisan::call('app:active-app');
-            }
         }
 
-        if ($settings->appActivityTracking && $currentType === TimestampTypeEnum::WORK) {
+        $display = resolve(TimerDisplayService::class);
+        if ($settings->appActivityTracking && $display->active?->type === TimestampTypeEnum::WORK) {
+            if ($fullVisit) {
+                Artisan::call('app:active-app');
+            }
             $currentAppActivity = ActivityHistory::active()->latest()->first();
         }
 
         return Inertia::render('MenuBar', [
-            'currentType' => $currentType,
-            'workTime' => TimestampService::getWorkTime(),
-            'breakTime' => TimestampService::getBreakTime(),
-            'currentProject' => fn () => $currentProject ? ProjectResource::make($currentProject) : null,
-            'currentProjectTime' => fn (): float => $currentProject ? (float) TimestampService::getWorkTime(project: $currentProject) : 0.0,
+            ...$display->windowProps(),
+            'currentProjectTime' => fn (): float => $display->project ? (float) TimestampService::getWorkTime(project: $display->project) : 0.0,
             'currentAppActivity' => fn () => $currentAppActivity ? ActivityHistoryResource::make($currentAppActivity) : null,
             'activeAppActivity' => $settings->appActivityTracking,
             'updateAvailable' => $autoUpdaterSettings->isDownloaded,
-            'projects' => Inertia::optional(fn () => ProjectResource::collection(Project::scopes('sortedByLatestTimestamp')->get())),
+            'projects' => Inertia::optional(fn () => ProjectResource::collection(
+                Project::with(['tasks' => fn ($query) => $query->orderBy('name')])->scopes('sortedByLatestTimestamp')->get()
+            )),
         ]);
     }
 
@@ -71,7 +58,7 @@ class MenubarController extends Controller
         return to_route('menubar.index');
     }
 
-    public function storeWork(ProjectSettings $projectSettings): RedirectResponse
+    public function storeWork(): RedirectResponse
     {
         TimestampService::startWork();
 
@@ -82,33 +69,19 @@ class MenubarController extends Controller
     {
         TimestampService::stop();
 
-        MenuBar::label('');
-        MenuBar::icon(TrayIconService::getIcon());
+        return to_route('menubar.index');
+    }
+
+    public function setProject(Project $project): RedirectResponse
+    {
+        TimestampService::startWork($project);
 
         return to_route('menubar.index');
     }
 
-    public function setProject(ProjectSettings $projectSettings, int $project): RedirectResponse
+    public function removeProject(): RedirectResponse
     {
-        $projectSettings->currentProject = $project;
-        $projectSettings->save();
-        TimestampService::startWork();
-
-        broadcast(new ProjectChanged);
-
-        return to_route('menubar.index');
-    }
-
-    public function removeProject(ProjectSettings $projectSettings): Redirector|RedirectResponse
-    {
-        $projectSettings->currentProject = null;
-        $projectSettings->save();
-
-        if (TimestampService::getCurrentType() === TimestampTypeEnum::WORK) {
-            TimestampService::startWork();
-        }
-
-        broadcast(new ProjectChanged);
+        TimestampService::clearTrackingTarget();
 
         return to_route('menubar.index');
     }

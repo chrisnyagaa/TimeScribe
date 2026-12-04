@@ -21,6 +21,7 @@ use App\Http\Controllers\Settings\GeneralController;
 use App\Http\Controllers\Settings\ShortcutController;
 use App\Http\Controllers\Settings\StartStopController;
 use App\Http\Controllers\Settings\VacationController as SettingsVacationController;
+use App\Http\Controllers\TaskController;
 use App\Http\Controllers\TimestampController;
 use App\Http\Controllers\UpdaterController;
 use App\Http\Controllers\VacationController;
@@ -132,6 +133,15 @@ Route::resource('work-schedule', WorkScheduleController::class)->only('index', '
 Route::resource('app-activity', AppActivityController::class)->only(['index', 'show']);
 
 Route::patch('project/{project}/restore', [ProjectController::class, 'restore'])->name('project.restore')->withTrashed();
+Route::scopeBindings()->prefix('project/{project}')->name('project.')->group(function (): void {
+    Route::post('start', [ProjectController::class, 'start'])->name('start');
+    Route::post('stop', [ProjectController::class, 'stop'])->name('stop');
+    Route::post('tasks', [TaskController::class, 'store'])->name('tasks.store');
+    Route::patch('tasks/{task}', [TaskController::class, 'update'])->name('tasks.update');
+    Route::delete('tasks/{task}', [TaskController::class, 'destroy'])->name('tasks.destroy');
+    Route::post('tasks/{task}/start', [TaskController::class, 'start'])->name('tasks.start');
+    Route::post('tasks/{task}/stop', [TaskController::class, 'stop'])->name('tasks.stop');
+});
 Route::resource('project', ProjectController::class)->withTrashed();
 
 Route::name('absence.')->prefix('absence')->group(function (): void {

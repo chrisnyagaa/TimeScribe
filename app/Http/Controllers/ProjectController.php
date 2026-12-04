@@ -63,10 +63,15 @@ class ProjectController extends Controller
 
     public function show(Project $project)
     {
-        $project->load('timestampItems.project')->append(['billable_amount']);
+        $project->load(['timestampItems.project', 'timestampItems.task', 'tasks' => fn ($query) => $query->orderBy('name')])
+            ->append(['billable_amount']);
+        $active = TimestampService::getCurrentTimestamp();
 
         return Inertia::modal('Project/Show', [
             'project' => ProjectResource::make($project),
+            'tracking' => $active?->type === TimestampTypeEnum::WORK && $active->project_id === $project->id
+                ? ['taskId' => $active->task_id]
+                : null,
             'currencies' => collect(CurrencyAlpha3::cases())->mapWithKeys(fn (CurrencyAlpha3 $currency): array => [$currency->value => $currency->value.($currency->getSymbol() instanceof CurrencySymbol ? ' ('.$currency->getSymbol()->value.')' : '')])->sortKeys(),
         ])->baseRoute('project.index');
     }
@@ -110,19 +115,11 @@ class ProjectController extends Controller
     /**
      * Remove the specified resource from storage.
      */
-    public function destroy(DestroyProjectRequest $request, Project $project, ProjectSettings $projectSettings): Redirector|RedirectResponse
+    public function destroy(DestroyProjectRequest $request, Project $project): Redirector|RedirectResponse
     {
         $request->validated();
 
-        if ($projectSettings->currentProject === $project->id) {
-            $projectSettings->currentProject = null;
-            $projectSettings->save();
-            if (TimestampService::getCurrentType() === TimestampTypeEnum::WORK) {
-                TimestampService::stop();
-            }
-        }
-
-        $project->delete();
+        TimestampService::archiveTrackingTarget($project);
 
         return to_route('project.index');
     }
@@ -132,5 +129,19 @@ class ProjectController extends Controller
         $project->restore();
 
         return to_route('project.index');
+    }
+
+    public function start(Project $project): RedirectResponse
+    {
+        TimestampService::startWork($project);
+
+        return back();
+    }
+
+    public function stop(Project $project): RedirectResponse
+    {
+        TimestampService::stop($project);
+
+        return back();
     }
 }

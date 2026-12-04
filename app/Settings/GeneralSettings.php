@@ -36,6 +36,8 @@ class GeneralSettings extends Settings
 
     public string $timeline_display = 'detailed';
 
+    public string $timer_display = 'daily';
+
     public static function group(): string
     {
         return 'general';

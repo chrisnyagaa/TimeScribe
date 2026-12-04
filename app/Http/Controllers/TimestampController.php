@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Http\Controllers;
 
 use App\Enums\TimestampTypeEnum;
+use App\Events\TimerDisplayChanged;
 use App\Http\Requests\DestroyTimestampRequest;
 use App\Http\Requests\FillTimestampRequest;
 use App\Http\Requests\MergeTimestampRequest;
@@ -18,11 +19,11 @@ use App\Jobs\MenubarRefresh;
 use App\Models\Project;
 use App\Models\Timestamp;
 use App\Services\TimestampService;
-use App\Settings\ProjectSettings;
 use Carbon\Carbon;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Routing\Redirector;
 use Illuminate\Support\Facades\Date;
+use Illuminate\Support\Str;
 use Inertia\Inertia;
 
 class TimestampController extends Controller
@@ -190,12 +191,16 @@ class TimestampController extends Controller
                 ->first();
             $maxTime = $timestampAfter ? $timestampAfter->started_at : $timestamp->ended_at->copy()->endOfDay();
         }
+        if ($timestamp->endsAtNextMidnight()) {
+            $maxTime = $timestamp->started_at->copy()->endOfDay();
+        }
 
         Inertia::share(['date' => $timestamp->created_at->format('Y-m-d')]);
 
         return Inertia::modal('Timestamp/Edit', [
             'min_time' => $minTime->format('H:i'),
             'max_time' => $maxTime?->format('H:i'),
+            'end_time' => $timestamp->endsAtNextMidnight() ? '23:59' : $timestamp->ended_at?->format('H:i'),
             'submit_route' => route('timestamp.update', ['timestamp' => $timestamp->id]),
             'timestamp' => TimestampResource::make($timestamp),
             'projects' => ProjectResource::collection(Project::scopes('sortedByLatestTimestamp')->get()),
@@ -212,7 +217,13 @@ class TimestampController extends Controller
         $startTime = $timestamp->started_at->copy()->setTimeFromTimeString($data['started_at']);
 
         $hasEndedAt = $request->has('ended_at');
-        $workingEndTime = $hasEndedAt ? $timestamp->ended_at->copy()->setTimeFromTimeString($data['ended_at']) : now();
+        $endsAtMidnight = $timestamp->endsAtNextMidnight();
+        $workingEndTime = $hasEndedAt
+            ? ($endsAtMidnight ? $timestamp->started_at : $timestamp->ended_at)->copy()->setTimeFromTimeString($data['ended_at'])
+            : now();
+        if ($hasEndedAt && $endsAtMidnight && $data['ended_at'] === '23:59') {
+            $workingEndTime = $timestamp->ended_at;
+        }
 
         if ($startTime > $workingEndTime) {
             return back()->withErrors([
@@ -268,23 +279,30 @@ class TimestampController extends Controller
 
         Inertia::share(['date' => $startTime->format('Y-m-d')]);
 
-        $timestamp->type = $data['type'];
+        $type = TimestampTypeEnum::from($data['type']);
+        $projectId = $type === TimestampTypeEnum::WORK && isset($data['project_id']) ? (int) $data['project_id'] : null;
+        if ($timestamp->run_id !== null && ($timestamp->type !== $type || $timestamp->project_id !== $projectId)) {
+            $timestamp->run_id = (string) Str::uuid();
+        }
+        if ($timestamp->project_id !== $projectId || $type !== TimestampTypeEnum::WORK) {
+            $timestamp->task_id = null;
+        }
+        $timestamp->type = $type;
         $timestamp->started_at = $startTime;
         if ($hasEndedAt) {
             $timestamp->ended_at = $workingEndTime;
             $timestamp->last_ping_at = $workingEndTime;
         }
         $timestamp->description = $data['description'] ?? null;
-        $timestamp->project_id = $data['project_id'] ?? null;
+        $timestamp->project_id = $projectId;
         $timestamp->billable = $data['billable'] ?? $timestamp->billable;
         $timestamp->save();
 
-        if (! $timestamp->ended_at && $timestamp->started_at->isToday() && $timestamp->project_id) {
-            $projectSettings = resolve(ProjectSettings::class);
-            $projectSettings->currentProject = $timestamp->project_id;
-            $projectSettings->save();
+        if (! $timestamp->ended_at) {
+            TimestampService::syncActiveTrackingTarget($timestamp);
         }
 
+        broadcast(new TimerDisplayChanged);
         dispatch(new CalculateWeekBalance);
         if (! $hasEndedAt || $startTime->isToday()) {
             dispatch_sync(new MenubarRefresh);
@@ -303,6 +321,7 @@ class TimestampController extends Controller
         $isToday = $timestamp->started_at->isToday();
         $request->validated();
         $timestamp->delete();
+        broadcast(new TimerDisplayChanged);
 
         dispatch(new CalculateWeekBalance);
 
@@ -348,6 +367,7 @@ class TimestampController extends Controller
         if (! $mergedTimestamp instanceof Timestamp) {
             return back();
         }
+        broadcast(new TimerDisplayChanged);
 
         $date = $mergedTimestamp->started_at->format('Y-m-d');
 

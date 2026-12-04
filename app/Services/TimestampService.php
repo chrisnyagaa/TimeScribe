@@ -5,11 +5,13 @@ declare(strict_types=1);
 namespace App\Services;
 
 use App\Enums\TimestampTypeEnum;
+use App\Events\ProjectChanged;
 use App\Events\TimerStarted;
 use App\Events\TimerStopped;
 use App\Jobs\CalculateWeekBalance;
 use App\Models\Absence;
 use App\Models\Project;
+use App\Models\Task;
 use App\Models\Timestamp;
 use App\Models\WeekBalance;
 use App\Models\WorkSchedule;
@@ -17,123 +19,234 @@ use App\Settings\GeneralSettings;
 use App\Settings\ProjectSettings;
 use Carbon\Carbon;
 use Carbon\CarbonPeriod;
+use Closure;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Date;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 
 class TimestampService
 {
-    private static function start(TimestampTypeEnum $type): void
+    private static function start(TimestampTypeEnum $type, Carbon $now, ?int $projectId = null, ?int $taskId = null): void
     {
-        $project = null;
-        if ($type === TimestampTypeEnum::WORK) {
-            $project = resolve(ProjectSettings::class)->currentProject;
-        }
-
         Timestamp::create([
             'type' => $type,
-            'project_id' => $project,
-            'started_at' => now(),
-            'last_ping_at' => now(),
+            'project_id' => $projectId,
+            'task_id' => $taskId,
+            'run_id' => (string) Str::uuid(),
+            'started_at' => $now,
+            'last_ping_at' => $now,
         ]);
     }
 
-    private static function makeEndings(): void
+    private static function changeTimer(Closure $change): mixed
     {
-        $unclosedDays = Timestamp::whereNull('ended_at')
-            ->whereDate('started_at', '<', today())
-            ->get();
-
-        foreach ($unclosedDays as $timestamp) {
-            $timestamp->update(['ended_at' => $timestamp->last_ping_at]);
-            if ($timestamp->last_ping_at->diffInMinutes(now()) < 60) {
-                Timestamp::create([
-                    'type' => $timestamp->type,
-                    'billable' => $timestamp->billable,
-                    'started_at' => today(),
-                    'last_ping_at' => now(),
-                ]);
-            }
-        }
-
-        Timestamp::whereNull('ended_at')->update(['ended_at' => now()]);
+        return Cache::store('file')->lock('timestamp-timer', 30)->block(5, fn () => DB::transaction($change));
     }
 
-    public static function startWork(): void
+    public static function startWork(?Project $project = null, ?Task $task = null): void
     {
-        self::makeEndings();
-        self::start(TimestampTypeEnum::WORK);
-        broadcast(new TimerStarted);
+        $started = self::changeTimer(function () use ($project, $task): bool {
+            $settings = resolve(ProjectSettings::class)->refresh();
+            $targetProject = $project ? Project::findOrFail($project->id) : Project::find($settings->currentProject);
+            $targetTask = $project && $task
+                ? $targetProject->tasks()->findOrFail($task->id)
+                : ($project ? null : $targetProject?->tasks()->find($settings->currentTask));
+
+            $now = now();
+            self::refreshOpenIntervals($now);
+            $active = self::getCurrentTimestamp();
+            if ($active?->type === TimestampTypeEnum::WORK && $active->project_id === $targetProject?->id && $active->task_id === $targetTask?->id) {
+                return false;
+            }
+
+            Timestamp::whereNull('ended_at')->update(['ended_at' => $now]);
+            self::start(TimestampTypeEnum::WORK, $now, $targetProject?->id, $targetTask?->id);
+            self::saveTrackingTarget($settings, $targetProject?->id, $targetTask?->id);
+
+            return true;
+        });
+
+        if ($started) {
+            broadcast(new TimerStarted);
+        }
     }
 
     public static function startBreak(): void
     {
-        self::makeEndings();
-        self::start(TimestampTypeEnum::BREAK);
-        broadcast(new TimerStopped);
+        $started = self::changeTimer(function (): bool {
+            $now = now();
+            self::refreshOpenIntervals($now);
+            if (self::getCurrentType() === TimestampTypeEnum::BREAK) {
+                return false;
+            }
+
+            Timestamp::whereNull('ended_at')->update(['ended_at' => $now]);
+            self::start(TimestampTypeEnum::BREAK, $now);
+
+            return true;
+        });
+
+        if ($started) {
+            broadcast(new TimerStopped);
+        }
     }
 
-    public static function stop(): void
+    public static function stop(?Project $project = null, ?Task $task = null): void
     {
-        self::ping();
-        self::makeEndings();
-        broadcast(new TimerStopped);
+        $stopped = self::changeTimer(function () use ($project, $task): bool {
+            $active = self::getCurrentTimestamp();
+            if ($project && ($active?->type !== TimestampTypeEnum::WORK || $active->project_id !== $project->id || $active->task_id !== $task?->id)) {
+                return false;
+            }
+
+            self::closeTimer(now());
+
+            return true;
+        });
+
+        if ($stopped) {
+            broadcast(new TimerStopped);
+        }
+    }
+
+    public static function clearTrackingTarget(): void
+    {
+        $restarted = self::changeTimer(function (): bool {
+            self::saveTrackingTarget(resolve(ProjectSettings::class)->refresh(), null, null);
+            if (self::getCurrentType() !== TimestampTypeEnum::WORK) {
+                return false;
+            }
+
+            $now = now();
+            self::closeTimer($now);
+            self::start(TimestampTypeEnum::WORK, $now);
+
+            return true;
+        });
+
+        broadcast($restarted ? new TimerStarted : new ProjectChanged);
+    }
+
+    public static function archiveTrackingTarget(Project|Task $target): void
+    {
+        $stopped = self::changeTimer(function () use ($target): bool {
+            $settings = resolve(ProjectSettings::class)->refresh();
+            $active = self::getCurrentTimestamp();
+            $matches = $target instanceof Project
+                ? $active?->project_id === $target->id
+                : $active?->task_id === $target->id;
+
+            if ($matches) {
+                self::closeTimer(now());
+            }
+
+            if ($target instanceof Project && $settings->currentProject === $target->id) {
+                self::saveTrackingTarget($settings, null, null);
+            } elseif ($target instanceof Task && $settings->currentTask === $target->id) {
+                self::saveTrackingTarget($settings, $settings->currentProject, null);
+            }
+
+            $target->delete();
+
+            return $matches;
+        });
+
+        broadcast($stopped ? new TimerStopped : new ProjectChanged);
+    }
+
+    private static function saveTrackingTarget(ProjectSettings $settings, ?int $projectId, ?int $taskId): void
+    {
+        if ($settings->currentProject !== $projectId || $settings->currentTask !== $taskId) {
+            $settings->currentProject = $projectId;
+            $settings->currentTask = $taskId;
+            $settings->save();
+        }
+    }
+
+    private static function closeTimer(Carbon $now): void
+    {
+        self::refreshOpenIntervals($now);
+        Timestamp::whereNull('ended_at')->update(['ended_at' => $now]);
     }
 
     public static function ping(): void
     {
-        self::checkStopTimeReset();
-
-        $activeTimestamps = Timestamp::whereNull('ended_at')
-            ->where('last_ping_at', '>=', now()->subHours(8))->get();
-
-        foreach ($activeTimestamps as $timestamp) {
-            $timestamp->update(['last_ping_at' => now()]);
-
-            if ($timestamp->started_at->isYesterday()) {
-                $endedAt = $timestamp->started_at->copy()->endOfDay();
-                $timestamp->update([
-                    'ended_at' => $endedAt,
-                    'last_ping_at' => $endedAt,
-                ]);
-                Timestamp::create([
-                    'type' => $timestamp->type,
-                    'billable' => $timestamp->billable,
-                    'started_at' => today(),
-                    'last_ping_at' => now(),
-                ]);
-                dispatch(new CalculateWeekBalance);
-            }
-        }
-        self::createStopByOldTimestamps();
+        self::reconcileTimer(updateHeartbeat: true);
     }
 
     public static function checkStopTimeReset(): void
     {
-        $settings = resolve(GeneralSettings::class);
-        $workTimeReset = $settings->stopWorkTimeReset;
-        $breakTimeReset = $settings->stopBreakTimeReset;
+        self::reconcileTimer(updateHeartbeat: false);
+    }
 
-        $activeTimestamps = Timestamp::whereNull('ended_at')->get();
-
-        foreach ($activeTimestamps as $timestamp) {
-            if ($workTimeReset && $workTimeReset > 0 && $timestamp->type === TimestampTypeEnum::WORK && $timestamp->last_ping_at->diffInMinutes(now()) >= $workTimeReset) {
-                $timestamp->update(['ended_at' => $timestamp->last_ping_at]);
-            }
-            if ($breakTimeReset && $breakTimeReset > 0 && $timestamp->type === TimestampTypeEnum::BREAK && $timestamp->last_ping_at->diffInMinutes(now()) >= $breakTimeReset) {
-                $timestamp->update(['ended_at' => $timestamp->last_ping_at]);
-            }
+    private static function reconcileTimer(bool $updateHeartbeat): void
+    {
+        $stopped = self::changeTimer(fn (): bool => self::refreshOpenIntervals(now(), $updateHeartbeat) && ! self::getCurrentTimestamp());
+        if ($stopped) {
+            broadcast(new TimerStopped);
         }
     }
 
-    private static function createStopByOldTimestamps(): void
+    public static function syncActiveTrackingTarget(Timestamp $timestamp): void
     {
-        $oldTimestamps = Timestamp::whereNull('ended_at')
-            ->where('last_ping_at', '<', now()->subHour())->get();
+        self::changeTimer(function () use ($timestamp): void {
+            $active = self::getCurrentTimestamp();
+            if ($active?->id === $timestamp->id && $active->type === TimestampTypeEnum::WORK) {
+                self::saveTrackingTarget(resolve(ProjectSettings::class)->refresh(), $active->project_id, $active->task_id);
+            }
+        });
+    }
 
-        foreach ($oldTimestamps as $timestamp) {
-            $timestamp->update(['ended_at' => $timestamp->last_ping_at]);
+    private static function refreshOpenIntervals(Carbon $now, bool $updateHeartbeat = true): bool
+    {
+        $settings = resolve(GeneralSettings::class);
+        $stopped = false;
+
+        foreach (Timestamp::whereNull('ended_at')->get() as $timestamp) {
+            $heartbeat = $timestamp->last_ping_at ?? $timestamp->started_at;
+            $reset = match ($timestamp->type) {
+                TimestampTypeEnum::WORK => $settings->stopWorkTimeReset,
+                TimestampTypeEnum::BREAK => $settings->stopBreakTimeReset,
+                default => null,
+            };
+            if ($heartbeat->diffInMinutes($now) >= ($reset > 0 ? $reset : 8 * 60)) {
+                $timestamp->update(['ended_at' => $heartbeat->max($timestamp->started_at)]);
+                $stopped = true;
+
+                continue;
+            }
+
+            if ($updateHeartbeat) {
+                $current = self::rollOver($timestamp, $now);
+                if ($current->id !== $timestamp->id) {
+                    dispatch((new CalculateWeekBalance)->afterCommit());
+                }
+                $current->update(['last_ping_at' => $now]);
+            }
         }
+
+        return $stopped;
+    }
+
+    private static function rollOver(Timestamp $timestamp, Carbon $now): Timestamp
+    {
+        while ($timestamp->started_at->lt($now->copy()->startOfDay())) {
+            $midnight = $timestamp->started_at->copy()->addDay()->startOfDay();
+            $timestamp->update([
+                'run_id' => $timestamp->run_id ?? (string) Str::uuid(),
+                'ended_at' => $midnight,
+                'last_ping_at' => $midnight,
+            ]);
+            $timestamp = Timestamp::create([
+                ...$timestamp->only(['type', 'project_id', 'task_id', 'run_id', 'description', 'source', 'billable', 'paid']),
+                'started_at' => $midnight,
+                'last_ping_at' => $now,
+            ]);
+        }
+
+        return $timestamp;
     }
 
     /**
@@ -208,8 +321,8 @@ class TimestampService
 
         foreach ($timestamps as $timestamp) {
             $fallbackTime = ($date->isToday() || $project instanceof Project && $endDate->isToday()) && $fallbackNow ? now() : $timestamp->last_ping_at;
-            $diffTime = $timestamp->ended_at ?? $fallbackTime;
-            $duration = floor($timestamp->started_at->diff($diffTime)->totalSeconds);
+            $diffTime = $timestamp->ended_at ?? $fallbackTime ?? $timestamp->started_at;
+            $duration = max(0.0, floor($timestamp->started_at->diffInSeconds($diffTime)));
 
             if ($timestamp->project_id) {
                 $return['projects'][$timestamp->project_id] ??= [
@@ -276,7 +389,12 @@ class TimestampService
 
     public static function getCurrentType(): ?TimestampTypeEnum
     {
-        return Timestamp::whereNull('ended_at')->first()?->type;
+        return self::getCurrentTimestamp()?->type;
+    }
+
+    public static function getCurrentTimestamp(): ?Timestamp
+    {
+        return Timestamp::whereNull('ended_at')->latest('id')->first();
     }
 
     public static function getTimestamps(Carbon $date, ?Carbon $endDate = null, ?Project $project = null, array $with = [], array $append = []): Collection
@@ -461,6 +579,8 @@ class TimestampService
                 Timestamp::create([
                     'type' => $timestamp->type,
                     'project_id' => $timestamp->project_id,
+                    'task_id' => $timestamp->task_id,
+                    'run_id' => $timestamp->run_id,
                     'description' => $timestamp->description,
                     'source' => $timestamp->source,
                     'paid' => $timestamp->paid,
@@ -539,6 +659,9 @@ class TimestampService
             && $withinWindow
             && $timestampBefore->type === $timestamp->type
             && $timestampBefore->project_id === $timestamp->project_id
+            && $timestampBefore->task_id === $timestamp->task_id
+            && $timestampBefore->run_id === $timestamp->run_id
+            && ($timestamp->run_id === null || $timestampBefore->started_at->isSameDay($timestamp->started_at))
             && $timestampBefore->paid === $timestamp->paid
             && $timestampBefore->billable === $timestamp->billable;
     }

@@ -2,7 +2,8 @@
 import { PageHeader } from '@/Components/ui-custom/page-header'
 import { Select, SelectContent, SelectItem, SelectSeparator, SelectTrigger, SelectValue } from '@/Components/ui/select'
 import { Switch } from '@/Components/ui/switch'
-import { Enum, TimelineDisplay } from '@/types'
+import { timerDisplayLabels } from '@/lib/useTimerDisplay'
+import { Enum, TimelineDisplay, TimerDisplayMode } from '@/types'
 import { Head, router, useForm } from '@inertiajs/vue3'
 import {
     AppWindowMac,
@@ -13,7 +14,8 @@ import {
     Languages,
     PanelsTopLeft,
     SunMoon,
-    Timeline
+    Timeline,
+    Timer
 } from '@lucide/vue'
 import { useDebounceFn } from '@vueuse/core'
 import { ref, watch } from 'vue'
@@ -30,6 +32,7 @@ const props = defineProps<{
     timezone: string
     defaultOverview: string
     timelineDisplay: TimelineDisplay
+    timerDisplay: TimerDisplayMode
 }>()
 
 const form = useForm({
@@ -41,7 +44,8 @@ const form = useForm({
     appActivityTracking: props.appActivityTracking ?? false,
     timezone: props.timezone,
     default_overview: props.defaultOverview ?? 'week',
-    timeline_display: props.timelineDisplay ?? 'detailed'
+    timeline_display: props.timelineDisplay ?? 'detailed',
+    timer_display: props.timerDisplay ?? 'daily'
 })
 
 const submit = () => {
@@ -64,7 +68,8 @@ watch(
         form.appActivityTracking,
         form.timezone,
         form.default_overview,
-        form.timeline_display
+        form.timeline_display,
+        form.timer_display
     ],
     debouncedSubmit,
     { deep: true }
@@ -237,6 +242,24 @@ watch(holidayCheck, () => {
                         </SelectItem>
                         <SelectItem value="simple">
                             {{ $t('app.simple') }}
+                        </SelectItem>
+                    </SelectContent>
+                </Select>
+            </div>
+        </div>
+        <div class="flex items-center gap-x-4 py-4">
+            <Timer />
+            <div class="flex flex-1 items-center gap-4">
+                <label class="flex-1 text-sm leading-none font-medium" for="timer-display">
+                    {{ $t('app.timer display') }}
+                </label>
+                <Select size="5" v-model="form.timer_display">
+                    <SelectTrigger class="w-1/2" id="timer-display">
+                        <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                        <SelectItem :key="mode" :value="mode" v-for="(label, mode) in timerDisplayLabels">
+                            {{ $t(label) }}
                         </SelectItem>
                     </SelectContent>
                 </Select>

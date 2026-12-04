@@ -113,6 +113,13 @@ watch(
                 {{ $t('app.now') }}
             </div>
         </div>
+        <span
+            :title="props.timestamp.task.name"
+            class="text-muted-foreground max-w-32 truncate text-sm"
+            v-if="props.timestamp.task"
+        >
+            {{ props.timestamp.task.name }}
+        </span>
         <div v-if="props.timestamp.description">
             <HoverCard :close-delay="0" :open-delay="0">
                 <HoverCardTrigger as-child>

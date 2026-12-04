@@ -1,38 +1,28 @@
 <script lang="ts" setup>
 import { Button } from '@/Components/ui/button'
-import { secToFormat } from '@/lib/utils'
-import { Project } from '@/types'
-import { Head, Link, router } from '@inertiajs/vue3'
+import { useTimerDisplay } from '@/lib/useTimerDisplay'
+import { Project, Task, TimerReading } from '@/types'
+import { Head, Link, router, usePoll } from '@inertiajs/vue3'
 import { Coffee, Play, Square, Tally2, X } from '@lucide/vue'
 import { refThrottled, useColorMode } from '@vueuse/core'
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, ref } from 'vue'
 
 const props = defineProps<{
-    workTime: number
+    timer: TimerReading
     breakTime: number
-    currentType?: 'work' | 'break'
+    currentType?: 'work' | 'break' | null
     currentProject?: Project
+    currentTask?: Task | null
 }>()
 
-const workSeconds = ref(props.workTime)
-const breakSeconds = ref(props.breakTime)
-let timer: NodeJS.Timeout | undefined
-
-const workTimeFormatted = computed(() => secToFormat(workSeconds.value))
-const breakTimeFormatted = computed(() => secToFormat(breakSeconds.value, true))
-
-const tick = () => {
-    if (props.currentType === 'work') {
-        workSeconds.value += 1
-    } else if (props.currentType === 'break') {
-        breakSeconds.value += 1
-    }
-}
+const { time, breakTime, label } = useTimerDisplay(props)
+const showDailyBreak = computed(() => props.timer.mode === 'daily' && props.currentType === 'break')
+const timerProps = ['timer', 'breakTime', 'currentType', 'currentProject', 'currentTask']
 
 const reload = () => {
     router.flushAll()
     router.reload({
-        only: ['workTime', 'breakTime', 'currentType', 'currentProject'],
+        only: timerProps,
         showProgress: false
     })
 }
@@ -41,31 +31,10 @@ if (window.Native) {
     window.Native.on('App\\Events\\TimerStarted', reload)
     window.Native.on('App\\Events\\TimerStopped', reload)
     window.Native.on('App\\Events\\ProjectChanged', reload)
+    window.Native.on('App\\Events\\TimerDisplayChanged', reload)
 }
 
-onMounted(() => {
-    timer = setInterval(tick, 1000)
-})
-
-onBeforeUnmount(() => {
-    if (timer) {
-        clearInterval(timer)
-    }
-})
-
-watch(
-    () => props.workTime,
-    (newVal) => {
-        workSeconds.value = newVal
-    }
-)
-
-watch(
-    () => props.breakTime,
-    (newVal) => {
-        breakSeconds.value = newVal
-    }
-)
+usePoll(5000, { only: timerProps })
 
 useColorMode()
 
@@ -82,6 +51,7 @@ const useShowMenu = refThrottled(showMenu, 5000)
             'ring-3 hover:ring-1': props.currentProject?.color
         }"
         :style="'--project-color: ' + (props.currentProject?.color ?? '#000000')"
+        :title="props.currentTask?.name ?? props.currentProject?.name"
         class="bg-background ring-offset-background group relative flex h-full items-center justify-center overflow-clip rounded-full border ring-(--project-color) ring-offset-1 transition-all duration-500 ring-inset hover:opacity-100!"
     >
         <transition
@@ -104,12 +74,13 @@ const useShowMenu = refThrottled(showMenu, 5000)
                 leave-from-class="opacity-100 scale-100"
                 leave-to-class="opacity-0 scale-0"
             >
-                <div class="text-center" v-if="props.currentType !== 'break'">
+                <div class="max-w-full text-center" v-if="!showDailyBreak">
                     <div class="text-2xl leading-none font-bold tracking-tighter tabular-nums">
-                        <bdi dir="ltr">{{ workTimeFormatted }}</bdi>
+                        <bdi dir="ltr">{{ time }}</bdi>
                     </div>
-                    <div class="text-muted-foreground clear-none text-[0.70rem] uppercase">
-                        {{ $t('app.work hours') }}
+                    <div class="text-muted-foreground truncate px-1 text-[0.70rem] uppercase">
+                        {{ $t(label) }}
+                        <span v-if="props.currentType === 'break'"> · {{ $t('app.break') }}</span>
                     </div>
                 </div>
             </transition>
@@ -120,9 +91,9 @@ const useShowMenu = refThrottled(showMenu, 5000)
                 leave-from-class="opacity-100 scale-100"
                 leave-to-class="opacity-0 scale-0"
             >
-                <div class="text-center" v-if="props.currentType === 'break'">
+                <div class="text-center" v-if="showDailyBreak">
                     <div class="text-2xl leading-none font-bold tracking-tighter tabular-nums">
-                        <bdi dir="ltr">{{ breakTimeFormatted }}</bdi>
+                        <bdi dir="ltr">{{ breakTime }}</bdi>
                     </div>
                     <div class="text-muted-foreground clear-none text-[0.70rem] uppercase">
                         {{ $t('app.break') }}

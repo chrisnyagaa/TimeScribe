@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Models;
 
 use App\Enums\TimestampTypeEnum;
+use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Attributes\Scope;
 use Illuminate\Database\Eloquent\Casts\Attribute;
 use Illuminate\Database\Eloquent\Model;
@@ -62,8 +63,18 @@ class Timestamp extends Model
     protected function duration(): Attribute
     {
         return Attribute::make(
-            get: fn () => $this->started_at->diffInSeconds($this->ended_at ?? now())
+            get: fn () => (float) $this->secondsUntil($this->ended_at ?? now())
         );
+    }
+
+    public function secondsUntil(Carbon $end): int
+    {
+        return max(0, (int) $this->started_at->diffInSeconds($end));
+    }
+
+    public function endsAtNextMidnight(): bool
+    {
+        return $this->ended_at?->eq($this->started_at->copy()->addDay()->startOfDay()) ?? false;
     }
 
     protected function billableAmount(): Attribute

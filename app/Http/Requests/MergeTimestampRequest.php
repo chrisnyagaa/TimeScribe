@@ -35,6 +35,9 @@ class MergeTimestampRequest extends FormRequest
                             fn ($query) => $query->where('project_id', $timestamp->project_id),
                             fn ($query) => $query->whereNull('project_id')
                         )
+                        ->where('task_id', $timestamp->task_id)
+                        ->where('run_id', $timestamp->run_id)
+                        ->when($timestamp->run_id !== null, fn ($query) => $query->whereDate('started_at', $timestamp->started_at))
                         ->where('paid', $timestamp->paid)
                         ->where('billable', $timestamp->billable)
                         ->whereBetween('ended_at', [$mergeWindowStart, $mergeWindowEnd])

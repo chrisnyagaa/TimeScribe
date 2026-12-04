@@ -17,13 +17,16 @@ class StoreTimestampRequest extends FormRequest
      */
     public function rules(): array
     {
+        $timestamp = $this->route('timestamp');
+        $editingMidnightEnd = $timestamp?->endsAtNextMidnight() && $this->input('ended_at') === '23:59';
+
         return [
             'type' => ['required', 'in:break,work'],
-            'started_at' => ['required', 'date_format:H:i', 'before:ended_at'],
-            'ended_at' => [Rule::requiredIf((bool) $this->route('timestamp')?->ended_at ?? false), 'date_format:H:i', 'after:started_at'],
+            'started_at' => ['required', 'date_format:H:i', ...($editingMidnightEnd ? [] : ['before:ended_at'])],
+            'ended_at' => [Rule::requiredIf((bool) $timestamp?->ended_at), 'date_format:H:i', ...($editingMidnightEnd ? [] : ['after:started_at'])],
             'description' => ['nullable', 'string'],
             'project_id' => ['nullable', 'exists:projects,id'],
-            'billable' => ['sometimes', 'boolean', Rule::when((bool) $this->route('timestamp')?->paid, ['accepted'])],
+            'billable' => ['sometimes', 'boolean', Rule::when((bool) $timestamp?->paid, ['accepted'])],
         ];
     }
 

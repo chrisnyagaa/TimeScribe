@@ -9,6 +9,23 @@ export type Enum = Record<string, string>
 
 export type TimelineDisplay = 'detailed' | 'simple'
 
+export type TimerDisplayMode = 'session' | 'task' | 'project' | 'daily'
+
+export interface TimerReading {
+    mode: TimerDisplayMode
+    seconds: number | null
+    ticking: boolean
+    sampledAt: number
+}
+
+export interface Task {
+    id: number
+    project_id: number
+    name: string
+    description: string | null
+    archived: boolean
+}
+
 export interface GetTimeWithDetails {
     sum: number
     projects: Record<string, GetTimeProjectDetails>
@@ -58,6 +75,9 @@ export interface Timestamp {
     description?: string
     last_ping_at?: Date
     source?: string
+    run_id: string | null
+    task_id: number | null
+    task?: Task | null
     project?: Project
     paid: boolean
     billable: boolean
@@ -91,6 +111,7 @@ export interface Project {
     hourly_rate?: number
     currency?: string
     timestamps?: Timestamp[]
+    tasks?: Task[]
     work_time?: number
     billable_amount?: number
     archived_at?: Date

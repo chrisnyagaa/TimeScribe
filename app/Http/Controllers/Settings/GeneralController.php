@@ -6,10 +6,12 @@ namespace App\Http\Controllers\Settings;
 
 use App\Enums\HolidayRegionEnum;
 use App\Events\LocaleChanged;
+use App\Events\TimerDisplayChanged;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\UpdateGeneralSettingsRequest;
 use App\Http\Requests\UpdateLocaleRequest;
 use App\Jobs\CalculateWeekBalance;
+use App\Jobs\MenubarRefresh;
 use App\Services\LocaleService;
 use App\Settings\GeneralSettings;
 use App\Settings\ProjectSettings;
@@ -40,6 +42,7 @@ class GeneralController extends Controller
             'timezone' => $settings->timezone,
             'defaultOverview' => $settings->default_overview,
             'timelineDisplay' => $settings->timeline_display,
+            'timerDisplay' => $settings->timer_display,
         ]);
     }
 
@@ -57,6 +60,9 @@ class GeneralController extends Controller
         $settings->timezone = $data['timezone'];
         $settings->default_overview = $data['default_overview'] ?? 'week';
         $settings->timeline_display = $data['timeline_display'];
+        $timerDisplay = $data['timer_display'] ?? $settings->timer_display;
+        $timerDisplayChanged = $timerDisplay !== $settings->timer_display;
+        $settings->timer_display = $timerDisplay;
 
         if ($data['theme'] !== $settings->theme ?? SystemThemesEnum::SYSTEM->value) {
             $settings->theme = $data['theme'];
@@ -76,6 +82,10 @@ class GeneralController extends Controller
 
         if ($localeChanged) {
             broadcast(new LocaleChanged);
+        }
+        if ($timerDisplayChanged) {
+            broadcast(new TimerDisplayChanged);
+            dispatch_sync(new MenubarRefresh);
         }
 
         dispatch(new CalculateWeekBalance);

@@ -5,9 +5,16 @@ declare(strict_types=1);
 use App\Enums\TimestampTypeEnum;
 use App\Models\Project;
 use App\Models\Timestamp;
+use App\Settings\GeneralSettings;
 use App\Settings\ProjectSettings;
 use Illuminate\Support\Facades\Date;
 use Inertia\Testing\AssertableInertia as Assert;
+
+beforeEach(function (): void {
+    $settings = resolve(GeneralSettings::class);
+    $settings->timezone = Date::now()->tzName;
+    $settings->save();
+});
 
 it('shows the accumulated work time of the current project in the menubar', function (): void {
     $this->travelTo(Date::parse('2026-09-15 12:00:00'));

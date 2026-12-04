@@ -2,43 +2,57 @@
 import { EmptyState } from '@/Components/ui-custom/empty-state'
 import { Button } from '@/Components/ui/button'
 import BasicLayout from '@/Layouts/BasicLayout.vue'
+import { useTimerDisplay } from '@/lib/useTimerDisplay'
 import { secToFormat } from '@/lib/utils'
-import { ActivityHistory, Project } from '@/types'
+import { ActivityHistory, Project, Task, TimerReading } from '@/types'
 import { Head, Link, router, usePoll } from '@inertiajs/vue3'
-import { ChartColumnBig, Coffee, Cog, PictureInPicture, Play, Plus, Sparkles, Square, Tag, X } from '@lucide/vue'
+import {
+    ChartColumnBig,
+    ChevronDown,
+    Coffee,
+    Cog,
+    PictureInPicture,
+    Play,
+    Plus,
+    Sparkles,
+    Square,
+    Tag,
+    X
+} from '@lucide/vue'
 import { useColorMode } from '@vueuse/core'
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 
 defineOptions({
     layout: BasicLayout
 })
 
 const props = defineProps<{
-    currentType?: 'work' | 'break'
-    workTime: number
+    currentType?: 'work' | 'break' | null
+    timer: TimerReading
     breakTime: number
     currentProjectTime: number
     currentProject?: Project
+    currentTask?: Task | null
     currentAppActivity?: ActivityHistory
     activeAppActivity: boolean
     updateAvailable: boolean
     projects?: Project[]
 }>()
 
-let timer: NodeJS.Timeout
-
-const workSeconds = ref(props.workTime)
-const breakSeconds = ref(props.breakTime)
-const projectSeconds = ref(props.currentProjectTime)
-
-const workTimeFormatted = computed(() => secToFormat(workSeconds.value))
-const breakTimeFormatted = computed(() => secToFormat(breakSeconds.value, true))
-const projectTimeFormatted = computed(() => secToFormat(projectSeconds.value, true))
+const { time, breakTime: breakTimeFormatted, elapsed, label } = useTimerDisplay(props)
+const projectTimeFormatted = computed(() =>
+    secToFormat(
+        props.currentProjectTime + (props.currentType === 'work' && props.currentProject ? elapsed.value : 0),
+        true
+    )
+)
 const openProjectList = ref(false)
-const showProject = ref(!!props.currentProject)
+const expandedProject = ref<number | null>(null)
+const timerProps = ['timer', 'breakTime', 'currentType', 'currentProject', 'currentTask', 'currentProjectTime']
 
 const hideProjectList = () => {
     openProjectList.value = false
+    expandedProject.value = null
 }
 
 const clearAutoFocus = () => {
@@ -60,19 +74,10 @@ const showProjectList = () => {
     })
 }
 
-const tick = () => {
-    if (props.currentType === 'work') {
-        workSeconds.value += 1
-        projectSeconds.value += 1
-    } else if (props.currentType === 'break') {
-        breakSeconds.value += 1
-    }
-}
-
 const reload = () => {
     router.flushAll()
     router.reload({
-        only: ['workTime', 'breakTime', 'currentType', 'currentProject', 'currentProjectTime'],
+        only: openProjectList.value ? [...timerProps, 'projects'] : timerProps,
         showProgress: false,
         onFinish: clearAutoFocus
     })
@@ -81,50 +86,16 @@ const reload = () => {
 if (window.Native) {
     window.Native.on('App\\Events\\TimerStarted', reload)
     window.Native.on('App\\Events\\TimerStopped', reload)
+    window.Native.on('App\\Events\\ProjectChanged', reload)
+    window.Native.on('App\\Events\\TimerDisplayChanged', reload)
     window.Native.on('Native\\Desktop\\Events\\MenuBar\\MenuBarShown', reload)
     window.Native.on('Native\\Desktop\\Events\\MenuBar\\MenuBarHidden', hideProjectList)
     window.Native.on('App\\Events\\MenubarProjectPickerRequested', showProjectList)
 }
 
-onMounted(() => {
-    timer = setInterval(tick, 1000)
-    clearAutoFocus()
-})
+onMounted(clearAutoFocus)
 
-usePoll(
-    5000,
-    {
-        only: ['currentAppActivity', 'updateAvailable']
-    },
-    {
-        autoStart: props.activeAppActivity && (props.currentType === 'work' || props.currentType === 'break'),
-        keepAlive: true
-    }
-)
-
-onBeforeUnmount(() => {
-    clearInterval(timer)
-})
-
-watch(
-    () => props.workTime,
-    (newVal) => {
-        workSeconds.value = newVal
-    }
-)
-
-watch(
-    () => props.breakTime,
-    (newVal) => {
-        breakSeconds.value = newVal
-    }
-)
-watch(
-    () => props.currentProjectTime,
-    (newVal) => {
-        projectSeconds.value = newVal
-    }
-)
+usePoll(5000, { only: [...timerProps, 'currentAppActivity', 'updateAvailable'] })
 
 const { state } = useColorMode()
 
@@ -137,21 +108,21 @@ router.on('finish', () => {
     loading.value = false
 })
 
-const setProject = (project: Project) => {
-    hideProjectList()
-    showProject.value = true
+const startTracking = (project: Project, task?: Task) => {
     router.post(
-        route('menubar.set-project', { project: project.id }),
+        task
+            ? route('project.tasks.start', { project: project.id, task: task.id })
+            : route('menubar.set-project', { project: project.id }),
         {},
         {
             preserveScroll: true,
-            preserveState: true
+            preserveState: true,
+            onSuccess: hideProjectList
         }
     )
 }
 
 const removeProject = () => {
-    showProject.value = false
     router.post(
         route('menubar.remove-project'),
         {},
@@ -252,7 +223,7 @@ const removeProject = () => {
                     }"
                     class="font-bold tracking-tighter tabular-nums transition-all duration-1000"
                 >
-                    {{ workTimeFormatted }}
+                    <bdi dir="ltr">{{ time }}</bdi>
                 </div>
                 <div
                     :class="{
@@ -261,7 +232,10 @@ const removeProject = () => {
                     }"
                     class="text-muted-foreground uppercase transition-all duration-1000"
                 >
-                    {{ $t('app.work hours') }}
+                    {{ $t(label) }}
+                    <span v-if="props.timer.mode === 'session' && props.currentType === 'break'">
+                        · {{ $t('app.break') }}</span
+                    >
                 </div>
             </div>
             <transition
@@ -271,7 +245,7 @@ const removeProject = () => {
                 leave-from-class="opacity-100 scale-100 h-14"
                 leave-to-class="opacity-0 scale-0 h-0"
             >
-                <div class="text-center" v-if="props.currentType === 'break'">
+                <div class="text-center" v-if="props.currentType === 'break' && props.timer.mode !== 'session'">
                     <div class="text-4xl font-bold tracking-tighter tabular-nums transition-all duration-1000">
                         {{ breakTimeFormatted }}
                     </div>
@@ -289,20 +263,31 @@ const removeProject = () => {
                 leave-from-class="opacity-100 max-h-14"
                 leave-to-class="opacity-80 max-h-0"
             >
-                <div class="px-2" v-if="props.currentProject && showProject">
+                <div class="px-2" v-if="props.currentProject">
                     <div
                         :style="'--project-color: ' + (props.currentProject.color ?? '#000000')"
                         class="transition-color mt-2 flex h-9 shrink-0 items-center gap-2 rounded-md border-s-6 border-s-(--project-color) bg-(--project-color)/10 ps-2 text-sm font-medium duration-1000 dark:bg-(--project-color)/20"
                     >
-                        <div @click="showProjectList" class="flex min-w-0 flex-1 items-center gap-2 text-left">
+                        <button
+                            @click="showProjectList"
+                            class="flex min-w-0 flex-1 items-center gap-2 text-start"
+                            type="button"
+                        >
                             <div class="flex h-9 shrink-0 items-center text-xl" v-if="props.currentProject.icon">
                                 {{ props.currentProject.icon }}
                             </div>
-                            <div class="me-auto truncate">
-                                {{ props.currentProject.name }}
-                            </div>
+                            <span :title="props.currentTask?.name ?? props.currentProject.name" class="me-auto min-w-0">
+                                <span
+                                    :class="{ 'text-muted-foreground text-xs': props.currentTask }"
+                                    class="block truncate"
+                                    >{{ props.currentProject.name }}</span
+                                >
+                                <span class="block truncate leading-tight" v-if="props.currentTask">{{
+                                    props.currentTask.name
+                                }}</span>
+                            </span>
                             <span class="text-muted-foreground shrink-0 tabular-nums">{{ projectTimeFormatted }}</span>
-                        </div>
+                        </button>
                         <Button
                             @click="removeProject"
                             class="ms-auto me-0.5 px-2! shadow-none"
@@ -336,22 +321,62 @@ const removeProject = () => {
                             <div
                                 :style="'--project-color: ' + (project.color ?? '#000000')"
                                 class="mx-2 flex h-9 items-center gap-2 rounded-md border-s-6 border-s-(--project-color) bg-(--project-color)/10 py-1 ps-2 text-sm font-medium dark:bg-(--project-color)/20"
-                                v-if="project.id !== props.currentProject?.id"
                             >
                                 <div class="flex h-9 shrink-0 items-center text-xl" v-if="project.icon">
                                     {{ project.icon }}
                                 </div>
-                                <div class="line-clamp-1">
-                                    {{ project.name }}
-                                </div>
+                                <button
+                                    :aria-expanded="expandedProject === project.id"
+                                    @click="expandedProject = expandedProject === project.id ? null : project.id"
+                                    class="flex min-w-0 flex-1 items-center justify-between gap-1 text-start"
+                                    type="button"
+                                    v-if="project.tasks?.length"
+                                >
+                                    <span class="truncate">{{ project.name }}</span>
+                                    <ChevronDown
+                                        :class="{ 'rotate-180': expandedProject === project.id }"
+                                        class="size-4 shrink-0 transition-transform"
+                                    />
+                                </button>
+                                <span class="flex-1 truncate" v-else>{{ project.name }}</span>
                                 <Button
-                                    @click="setProject(project)"
+                                    :aria-label="$t('app.track project')"
+                                    :disabled="
+                                        loading ||
+                                        (props.currentType === 'work' &&
+                                            props.currentProject?.id === project.id &&
+                                            !props.currentTask)
+                                    "
+                                    :title="$t('app.track project')"
+                                    @click="startTracking(project)"
                                     class="ms-auto me-0.5 px-2! shadow-none"
                                     size="sm"
                                     variant="outline"
                                 >
                                     <Play class="size-4" />
                                 </Button>
+                            </div>
+                            <div class="ms-6 me-2 space-y-1" v-if="expandedProject === project.id">
+                                <div
+                                    :key="task.id"
+                                    class="bg-muted flex min-h-8 items-center gap-2 rounded-md ps-2 pe-0.5 text-sm"
+                                    v-for="task in project.tasks"
+                                >
+                                    <span :title="task.name" class="flex-1 truncate">{{ task.name }}</span>
+                                    <Button
+                                        :aria-label="$t('app.track task')"
+                                        :disabled="
+                                            loading ||
+                                            (props.currentType === 'work' && props.currentTask?.id === task.id)
+                                        "
+                                        :title="$t('app.track task')"
+                                        @click="startTracking(project, task)"
+                                        size="sm"
+                                        variant="ghost"
+                                    >
+                                        <Play class="size-4" />
+                                    </Button>
+                                </div>
                             </div>
                         </template>
 

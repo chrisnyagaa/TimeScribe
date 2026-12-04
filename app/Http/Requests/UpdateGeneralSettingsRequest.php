@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Http\Requests;
 
+use App\Enums\TimerDisplayMode;
 use Illuminate\Contracts\Validation\ValidationRule;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
@@ -28,6 +29,7 @@ class UpdateGeneralSettingsRequest extends FormRequest
             'timezone' => ['required', 'string', 'timezone'],
             'default_overview' => ['required', Rule::in(['day', 'week', 'month', 'year'])],
             'timeline_display' => ['required', Rule::in(['detailed', 'simple'])],
+            'timer_display' => ['sometimes', 'required', Rule::enum(TimerDisplayMode::class)],
         ];
     }
 }
